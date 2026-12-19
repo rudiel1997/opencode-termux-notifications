@@ -1,0 +1,20 @@
+{
+  "name": "opencode-termux-notifications",
+  "version": "1.0.0",
+  "description": "Notificaciones nativas de Android/Termux para OpenCode TUI, con apertura directa de la sesión al tocar la notificación",
+  "type": "module",
+  "exports": {
+    "./tui": "./tui.ts"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "termux",
+    "android",
+    "notifications"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
