@@ -13,6 +13,11 @@ const REQUEST_POLL_MS = 250
 
 const MAX_TITLE = 64
 const MAX_CONTENT = 200
+// Tiempo mínimo que la notificación permanece visible cuando el usuario ya está
+// en la sesión: deja que Android reproduzca el sonido antes de ocultarla.
+const ALERT_GRACE_MS = 5000
+// Margen para detectar si session.viewed llegó justo antes del evento de fin.
+const RECENT_VIEW_WINDOW_MS = 2000
 
 const INTERRUPT_REASON: Record<string, string> = {
   user: "por el usuario",
@@ -132,10 +137,54 @@ export default Plugin.define({
     const permissionID = (requestID: string): string => `opencode-permission-${requestID}`
     const formID = (id: string): string => `opencode-form-${id}`
 
+    const shownAt = new Map<string, number>()
+    const hideTimers = new Map<string, ReturnType<typeof setTimeout>>()
+    const lastViewedAt = new Map<string, number>()
+
+    const clearHideTimer = (id: string): void => {
+      const timer = hideTimers.get(id)
+      if (timer === undefined) return
+      clearTimeout(timer)
+      hideTimers.delete(id)
+    }
+
+    const scheduleHideAfterView = (rootID: string): void => {
+      const id = doneID(rootID)
+      const postedAt = shownAt.get(id)
+      // Sin registro de cuándo se mostró (p. ej. tras un reload): ocultar ya.
+      if (postedAt === undefined) {
+        dismiss(id)
+        return
+      }
+      if (hideTimers.has(id)) return
+      const wait = Math.max(0, postedAt + ALERT_GRACE_MS - Date.now())
+      const timer = setTimeout(() => {
+        hideTimers.delete(id)
+        const current = shownAt.get(id)
+        if (current === undefined) return
+        const remaining = current + ALERT_GRACE_MS - Date.now()
+        if (remaining > 0) {
+          scheduleHideAfterView(rootID)
+          return
+        }
+        dismiss(id)
+      }, wait)
+      hideTimers.set(id, timer)
+    }
+
     const show = (rootID: string, id: string, title: string, content: string): void => {
+      clearHideTimer(id)
+      shownAt.set(id, Date.now())
       visible.set(id, rootID)
       saveVisible()
       notify(rootID, id, title, content)
+      if (id === doneID(rootID)) {
+        // Si session.viewed se adelantó al evento de fin, programar la ocultación.
+        const viewed = lastViewedAt.get(rootID)
+        if (viewed !== undefined && Date.now() - viewed <= RECENT_VIEW_WINDOW_MS) {
+          scheduleHideAfterView(rootID)
+        }
+      }
     }
 
     const openSession = (sessionID: string): boolean => {
@@ -173,14 +222,21 @@ export default Plugin.define({
     const dismiss = (id: string): void => {
       // Se elimina siempre: el ID es determinista y la notificación pudo
       // haberse creado antes de un reload de la TUI.
+      clearHideTimer(id)
+      shownAt.delete(id)
       if (visible.delete(id)) saveVisible()
       removeNotification(id)
     }
 
     const dismissSession = (rootID: string): void => {
       const ids = new Set<string>([doneID(rootID)])
+      clearHideTimer(doneID(rootID))
+      shownAt.delete(doneID(rootID))
+      lastViewedAt.delete(rootID)
       for (const [id, owner] of visible) {
         if (owner !== rootID) continue
+        clearHideTimer(id)
+        shownAt.delete(id)
         visible.delete(id)
         ids.add(id)
       }
@@ -192,6 +248,8 @@ export default Plugin.define({
       let changed = false
       for (const [id, owner] of visible) {
         if (owner !== rootID || id === doneID(rootID)) continue
+        clearHideTimer(id)
+        shownAt.delete(id)
         visible.delete(id)
         changed = true
         removeNotification(id)
@@ -283,9 +341,12 @@ export default Plugin.define({
       }),
 
       context.data.on("session.viewed", (event) => {
-        // session.viewed solo se emite cuando el usuario está mirando la sesión:
-        // se limpia siempre, aunque haya terminado hace pocos segundos.
-        dismiss(doneID(rootOf(event.data.sessionID)))
+        // session.viewed solo se emite cuando el usuario está mirando la sesión.
+        // La notificación se muestra y se oculta después del margen de alerta
+        // para que Android tenga tiempo de reproducir el sonido.
+        const rootID = rootOf(event.data.sessionID)
+        lastViewedAt.set(rootID, Date.now())
+        scheduleHideAfterView(rootID)
       }),
 
       context.data.on("session.archived", (event) => {
@@ -299,6 +360,8 @@ export default Plugin.define({
 
     return () => {
       if (poll) clearInterval(poll)
+      for (const timer of hideTimers.values()) clearTimeout(timer)
+      hideTimers.clear()
       for (const stop of stops) {
         try {
           stop()

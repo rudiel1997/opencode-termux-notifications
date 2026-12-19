@@ -15,11 +15,12 @@ Probado con OpenCode `v2.6.4` en Termux (Android).
   - Elimina la notificación de formulario al responderse o cancelarse.
   - Quita el resultado anterior al iniciar una nueva ejecución.
   - Limpia notificaciones pendientes cuando termina la ejecución y todas las de la sesión al archivarla o eliminarla.
-  - Quita el aviso de resultado en cuanto la TUI marca la sesión como vista (al entrar en ella, aunque haya terminado hace pocos segundos).
+  - Al marcar la sesión como vista, oculta el aviso de resultado tras un margen de 5 s desde que se mostró (o de inmediato si ya pasó ese tiempo), dejando que suene la notificación.
 - **Menos ruido**:
   - Ignora los eventos de finalización de sesiones hijas/subagentes.
   - Ignora las interrupciones con motivo `shutdown` (apagado del servidor).
 - **Toque para abrir la sesión**: al tocar la notificación se abre Termux y la TUI navega a la pestaña de la sesión correspondiente.
+- **Aviso con sonido aun estando en la sesión**: si una sesión termina mientras la estás viendo, la notificación sale igualmente y se mantiene al menos 5 s (para que Android reproduzca el sonido) antes de ocultarse.
 - **Contenido saneado**: colapsa saltos de línea/espacios y recorta título (64 caracteres) y contenido (200 caracteres).
 
 ## Requisitos
@@ -77,14 +78,18 @@ opencode plugin list
 | `form.created` | Notificación con el título de la pregunta. |
 | `form.replied` / `form.cancelled` | Elimina la notificación del formulario. |
 | `session.execution.started` | Quita la notificación del resultado anterior de esa sesión. |
-| `session.viewed` | Quita el resultado en cuanto el usuario ve la sesión, sin importar cuánto tiempo pasó desde que terminó. |
+| `session.viewed` | Oculta el resultado tras 5 s desde que apareció (o de inmediato si ya pasó ese margen), para que suene el sonido de Android. |
 | `session.archived` / `session.deleted` | Quita todas las notificaciones de la sesión. |
 
 Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los permisos y formularios de hijas se muestran usando el título de la sesión raíz.
 
 ### Limpieza al entrar en la sesión
 
-- `session.viewed` se emite cuando la TUI marca una sesión como vista (por ejemplo, al abrirla o al estar mirándola cuando termina). En ese momento se elimina siempre la notificación de resultado de esa sesión; no hay que esperar ningún tiempo mínimo.
+- `session.viewed` se emite cuando la TUI marca una sesión como vista (por ejemplo, al abrirla o al estar mirándola cuando termina). En ese momento se programa el ocultado de la notificación de resultado:
+  - Si la notificación acaba de mostrarse, permanece visible al menos `ALERT_GRACE_MS` (5 s por defecto) para que Android tenga tiempo de reproducir el sonido; luego se elimina.
+  - Si la sesión se ve cuando ya pasó ese margen, se elimina de inmediato.
+  - Si `session.viewed` llegara antes que el evento de fin, el margen se programa igualmente al mostrarse la notificación (ventana de 2 s).
+  - El margen se puede ajustar cambiando `ALERT_GRACE_MS` en `tui.ts`.
 - Las notificaciones de permisos y formularios pendientes se eliminan cuando se responden o cancelan; al terminar la ejecución también se limpian las pendientes de esa sesión.
 - Las eliminaciones usan IDs deterministas (`opencode-done-…`, `opencode-permission-…`, `opencode-form-…`) y el registro `opencode-notify-active.json`, así que siguen funcionando aunque el plugin se haya recargado o la TUI se haya reiniciado después de mostrar la notificación.
 
