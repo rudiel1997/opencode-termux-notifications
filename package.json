@@ -1,6 +1,6 @@
 {
   "name": "opencode-termux-notifications",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Notificaciones nativas de Android/Termux para OpenCode TUI, con apertura directa de la sesión al tocar la notificación",
   "type": "module",
   "exports": {

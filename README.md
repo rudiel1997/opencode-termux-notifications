@@ -15,12 +15,12 @@ Probado con OpenCode `v2.6.4` en Termux (Android).
   - Elimina la notificación de formulario al responderse o cancelarse.
   - Quita el resultado anterior al iniciar una nueva ejecución.
   - Limpia notificaciones pendientes cuando termina la ejecución y todas las de la sesión al archivarla o eliminarla.
-  - Al marcar la sesión como vista, oculta el aviso de resultado tras un margen de 5 s desde que se mostró (o de inmediato si ya pasó ese tiempo), dejando que suene la notificación.
+  - Solo oculta el aviso de resultado cuando Termux está en primer plano y la pestaña activa de la TUI es la sesión que lo emitió, tras 5 s desde que se mostró (para dejar que suene la notificación). Si Termux está en segundo plano o estás en otra pestaña, la notificación se conserva.
 - **Menos ruido**:
   - Ignora los eventos de finalización de sesiones hijas/subagentes.
   - Ignora las interrupciones con motivo `shutdown` (apagado del servidor).
 - **Toque para abrir la sesión**: al tocar la notificación se abre Termux y la TUI navega a la pestaña de la sesión correspondiente.
-- **Aviso con sonido aun estando en la sesión**: si una sesión termina mientras la estás viendo, la notificación sale igualmente y se mantiene al menos 5 s (para que Android reproduzca el sonido) antes de ocultarse.
+- **Aviso con sonido aun estando en la sesión**: si una sesión termina mientras la estás viendo con Termux en primer plano, la notificación sale igualmente y se mantiene al menos 5 s (para que Android reproduzca el sonido) antes de ocultarse; si Termux está en segundo plano, permanece hasta que vuelvas y abras esa pestaña.
 - **Contenido saneado**: colapsa saltos de línea/espacios y recorta título (64 caracteres) y contenido (200 caracteres).
 
 ## Requisitos
@@ -78,19 +78,24 @@ opencode plugin list
 | `form.created` | Notificación con el título de la pregunta. |
 | `form.replied` / `form.cancelled` | Elimina la notificación del formulario. |
 | `session.execution.started` | Quita la notificación del resultado anterior de esa sesión. |
-| `session.viewed` | Oculta el resultado tras 5 s desde que apareció (o de inmediato si ya pasó ese margen), para que suene el sonido de Android. |
+| `session.viewed` | Dispara la comprobación de ocultado; solo oculta si Termux está en primer plano y la pestaña actual es la sesión emisora. |
 | `session.archived` / `session.deleted` | Quita todas las notificaciones de la sesión. |
 
 Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los permisos y formularios de hijas se muestran usando el título de la sesión raíz.
 
 ### Limpieza al entrar en la sesión
 
-- `session.viewed` se emite cuando la TUI marca una sesión como vista (por ejemplo, al abrirla o al estar mirándola cuando termina). En ese momento se programa el ocultado de la notificación de resultado:
-  - Si la notificación acaba de mostrarse, permanece visible al menos `ALERT_GRACE_MS` (5 s por defecto) para que Android tenga tiempo de reproducir el sonido; luego se elimina.
-  - Si la sesión se ve cuando ya pasó ese margen, se elimina de inmediato.
-  - Si `session.viewed` llegara antes que el evento de fin, el margen se programa igualmente al mostrarse la notificación (ventana de 2 s).
-  - El margen se puede ajustar cambiando `ALERT_GRACE_MS` en `tui.ts`.
-- Las notificaciones de permisos y formularios pendientes se eliminan cuando se responden o cancelan; al terminar la ejecución también se limpian las pendientes de esa sesión.
+- `session.viewed` puede emitirse aunque Termux esté en segundo plano (la TUI puede seguir creyéndose enfocada), así que no se usa como único criterio.
+- El plugin revisa cada 250 ms (y al mostrar la notificación o recibir `session.viewed`) dos condiciones:
+  1. **Termux en primer plano**: `isTermuxForeground()` lee `/proc/<pid de com.termux>/oom_score_adj` del proceso principal de Termux y considera primer plano un valor menor que `200` (en Android, un servicio en primer plano en segundo plano queda en `200` o más).
+  2. **Pestaña actual**: `context.ui.router.current()` debe ser `{ type: "session" }` y corresponder a la sesión raíz que emitió la notificación (`isCurrentSession`).
+- Si ambas se cumplen:
+  - La notificación permanece visible al menos `ALERT_GRACE_MS` (5 s por defecto) desde que se mostró para que Android reproduzca el sonido; luego se elimina.
+  - Si ya pasó ese margen, se elimina de inmediato.
+  - El temporizador revalida ambas condiciones al vencer: si pasaste a segundo plano o cambiaste de pestaña, la notificación no se oculta.
+- Si Termux está en segundo plano o la sesión no es la pestaña activa, la notificación se queda; al volver a primer plano y abrir esa pestaña, se oculta (inmediatamente si ya pasó la gracia).
+- Para depuración o ROMs con otra política de OOM se puede forzar con `OPENCODE_NOTIFY_FOREGROUND=1` (siempre primer plano) o `OPENCODE_NOTIFY_FOREGROUND=0` (siempre segundo plano) al lanzar OpenCode.
+- Las notificaciones de permisos y formularios pendientes no se auto-ocultan al ver la sesión: se eliminan cuando se responden o cancelan; al terminar la ejecución también se limpian las pendientes de esa sesión.
 - Las eliminaciones usan IDs deterministas (`opencode-done-…`, `opencode-permission-…`, `opencode-form-…`) y el registro `opencode-notify-active.json`, así que siguen funcionando aunque el plugin se haya recargado o la TUI se haya reiniciado después de mostrar la notificación.
 
 ### Toque en la notificación

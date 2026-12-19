@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "child_process"
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs"
 
 const BIN = "/data/data/com.termux/files/usr/bin/termux-notification"
 const REMOVE_BIN = "/data/data/com.termux/files/usr/bin/termux-notification-remove"
@@ -16,8 +16,70 @@ const MAX_CONTENT = 200
 // Tiempo mínimo que la notificación permanece visible cuando el usuario ya está
 // en la sesión: deja que Android reproduzca el sonido antes de ocultarla.
 const ALERT_GRACE_MS = 5000
-// Margen para detectar si session.viewed llegó justo antes del evento de fin.
-const RECENT_VIEW_WINDOW_MS = 2000
+const TERMUX_PROCESS_NAME = "com.termux"
+// Android: app en primer plano/visible suele tener oom_score_adj < 200;
+// un servicio en primer plano en segundo plano queda en 200 o más.
+const FOREGROUND_ADJ_LIMIT = 200
+
+let termuxAppPID: number | undefined
+
+function procPPID(pid: number): number | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const end = stat.lastIndexOf(")")
+    if (end < 0) return undefined
+    const ppid = Number(stat.slice(end + 2).split(" ")[1])
+    return Number.isInteger(ppid) && ppid > 0 ? ppid : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function procName(pid: number): string | undefined {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0] || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function findTermuxAppPID(): number | undefined {
+  let pid = process.ppid
+  for (let depth = 0; depth < 32 && pid > 1; depth++) {
+    if (procName(pid) === TERMUX_PROCESS_NAME) return pid
+    pid = procPPID(pid) ?? 0
+  }
+  // Respaldo por si el árbol de procesos cambió (p. ej. sesión reenganchada).
+  try {
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue
+      const candidate = Number(entry)
+      if (procName(candidate) === TERMUX_PROCESS_NAME) return candidate
+    }
+  } catch {
+    // Sin acceso a /proc: se tratará como no verificable.
+  }
+  return undefined
+}
+
+function isTermuxForeground(): boolean {
+  // Permite forzar el estado en pruebas o en ROMs con otra política de OOM.
+  const override = process.env.OPENCODE_NOTIFY_FOREGROUND
+  if (override === "1") return true
+  if (override === "0") return false
+  try {
+    if (termuxAppPID === undefined || !existsSync(`/proc/${termuxAppPID}`)) {
+      termuxAppPID = findTermuxAppPID()
+    }
+    if (termuxAppPID === undefined) return false
+    const adj = Number(readFileSync(`/proc/${termuxAppPID}/oom_score_adj`, "utf8").trim())
+    if (!Number.isFinite(adj)) return false
+    return adj < FOREGROUND_ADJ_LIMIT
+  } catch {
+    termuxAppPID = undefined
+    return false
+  }
+}
 
 const INTERRUPT_REASON: Record<string, string> = {
   user: "por el usuario",
@@ -139,7 +201,6 @@ export default Plugin.define({
 
     const shownAt = new Map<string, number>()
     const hideTimers = new Map<string, ReturnType<typeof setTimeout>>()
-    const lastViewedAt = new Map<string, number>()
 
     const clearHideTimer = (id: string): void => {
       const timer = hideTimers.get(id)
@@ -148,28 +209,55 @@ export default Plugin.define({
       hideTimers.delete(id)
     }
 
-    const scheduleHideAfterView = (rootID: string): void => {
+    const isCurrentSession = (rootID: string): boolean => {
+      try {
+        const route = context.ui.router.current()
+        if (!route || route.type !== "session") return false
+        const currentID = route.sessionID
+        if (typeof currentID !== "string") return false
+        return currentID === rootID || rootOf(currentID) === rootID
+      } catch {
+        return false
+      }
+    }
+
+    const scheduleHideIfVisible = (rootID: string): void => {
       const id = doneID(rootID)
+      if (!visible.has(id) || hideTimers.has(id)) return
+      // Solo ocultar si Termux está en primer plano y la pestaña de la sesión
+      // que emitió la notificación es la que se está mostrando.
+      if (!isTermuxForeground() || !isCurrentSession(rootID)) return
       const postedAt = shownAt.get(id)
       // Sin registro de cuándo se mostró (p. ej. tras un reload): ocultar ya.
       if (postedAt === undefined) {
         dismiss(id)
         return
       }
-      if (hideTimers.has(id)) return
       const wait = Math.max(0, postedAt + ALERT_GRACE_MS - Date.now())
       const timer = setTimeout(() => {
         hideTimers.delete(id)
+        if (!visible.has(id)) return
+        // Revalidar: pudo irse a segundo plano o cambiar de pestaña.
+        if (!isTermuxForeground() || !isCurrentSession(rootID)) return
         const current = shownAt.get(id)
-        if (current === undefined) return
+        if (current === undefined) {
+          dismiss(id)
+          return
+        }
         const remaining = current + ALERT_GRACE_MS - Date.now()
         if (remaining > 0) {
-          scheduleHideAfterView(rootID)
+          scheduleHideIfVisible(rootID)
           return
         }
         dismiss(id)
       }, wait)
       hideTimers.set(id, timer)
+    }
+
+    const checkVisibleDone = (): void => {
+      for (const [id, rootID] of visible) {
+        if (id === doneID(rootID)) scheduleHideIfVisible(rootID)
+      }
     }
 
     const show = (rootID: string, id: string, title: string, content: string): void => {
@@ -178,13 +266,7 @@ export default Plugin.define({
       visible.set(id, rootID)
       saveVisible()
       notify(rootID, id, title, content)
-      if (id === doneID(rootID)) {
-        // Si session.viewed se adelantó al evento de fin, programar la ocultación.
-        const viewed = lastViewedAt.get(rootID)
-        if (viewed !== undefined && Date.now() - viewed <= RECENT_VIEW_WINDOW_MS) {
-          scheduleHideAfterView(rootID)
-        }
-      }
+      if (id === doneID(rootID)) scheduleHideIfVisible(rootID)
     }
 
     const openSession = (sessionID: string): boolean => {
@@ -211,14 +293,6 @@ export default Plugin.define({
       }
     }
 
-    let poll: ReturnType<typeof setInterval> | undefined
-    try {
-      poll = setInterval(consumeOpenRequest, REQUEST_POLL_MS)
-      consumeOpenRequest()
-    } catch {
-      // Sin canal para abrir sesiones; las notificaciones siguen funcionando.
-    }
-
     const dismiss = (id: string): void => {
       // Se elimina siempre: el ID es determinista y la notificación pudo
       // haberse creado antes de un reload de la TUI.
@@ -232,7 +306,6 @@ export default Plugin.define({
       const ids = new Set<string>([doneID(rootID)])
       clearHideTimer(doneID(rootID))
       shownAt.delete(doneID(rootID))
-      lastViewedAt.delete(rootID)
       for (const [id, owner] of visible) {
         if (owner !== rootID) continue
         clearHideTimer(id)
@@ -255,6 +328,18 @@ export default Plugin.define({
         removeNotification(id)
       }
       if (changed) saveVisible()
+    }
+
+    let poll: ReturnType<typeof setInterval> | undefined
+    try {
+      const tick = (): void => {
+        consumeOpenRequest()
+        checkVisibleDone()
+      }
+      poll = setInterval(tick, REQUEST_POLL_MS)
+      tick()
+    } catch {
+      // Sin canal para abrir sesiones; las notificaciones siguen funcionando.
     }
 
     const stops = [
@@ -341,12 +426,10 @@ export default Plugin.define({
       }),
 
       context.data.on("session.viewed", (event) => {
-        // session.viewed solo se emite cuando el usuario está mirando la sesión.
-        // La notificación se muestra y se oculta después del margen de alerta
-        // para que Android tenga tiempo de reproducir el sonido.
-        const rootID = rootOf(event.data.sessionID)
-        lastViewedAt.set(rootID, Date.now())
-        scheduleHideAfterView(rootID)
+        // session.viewed puede emitirse con Termux en segundo plano (la TUI
+        // sigue creyéndose enfocada), así que solo programa el ocultado si
+        // además se cumple primer plano + pestaña actual.
+        scheduleHideIfVisible(rootOf(event.data.sessionID))
       }),
 
       context.data.on("session.archived", (event) => {
