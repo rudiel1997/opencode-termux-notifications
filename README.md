@@ -15,7 +15,7 @@ Probado con OpenCode `v2.6.4` en Termux (Android).
   - Elimina la notificación de formulario al responderse o cancelarse.
   - Quita el resultado anterior al iniciar una nueva ejecución.
   - Limpia notificaciones pendientes cuando termina la ejecución y todas las de la sesión al archivarla o eliminarla.
-  - Quita el aviso de resultado al abrir una sesión que llevaba más de 5 segundos inactiva.
+  - Quita el aviso de resultado en cuanto la TUI marca la sesión como vista (al entrar en ella, aunque haya terminado hace pocos segundos).
 - **Menos ruido**:
   - Ignora los eventos de finalización de sesiones hijas/subagentes.
   - Ignora las interrupciones con motivo `shutdown` (apagado del servidor).
@@ -77,10 +77,16 @@ opencode plugin list
 | `form.created` | Notificación con el título de la pregunta. |
 | `form.replied` / `form.cancelled` | Elimina la notificación del formulario. |
 | `session.execution.started` | Quita la notificación del resultado anterior de esa sesión. |
-| `session.viewed` | Quita el resultado si la sesión llevaba al menos 5 s inactiva. |
+| `session.viewed` | Quita el resultado en cuanto el usuario ve la sesión, sin importar cuánto tiempo pasó desde que terminó. |
 | `session.archived` / `session.deleted` | Quita todas las notificaciones de la sesión. |
 
 Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los permisos y formularios de hijas se muestran usando el título de la sesión raíz.
+
+### Limpieza al entrar en la sesión
+
+- `session.viewed` se emite cuando la TUI marca una sesión como vista (por ejemplo, al abrirla o al estar mirándola cuando termina). En ese momento se elimina siempre la notificación de resultado de esa sesión; no hay que esperar ningún tiempo mínimo.
+- Las notificaciones de permisos y formularios pendientes se eliminan cuando se responden o cancelan; al terminar la ejecución también se limpian las pendientes de esa sesión.
+- Las eliminaciones usan IDs deterministas (`opencode-done-…`, `opencode-permission-…`, `opencode-form-…`) y el registro `opencode-notify-active.json`, así que siguen funcionando aunque el plugin se haya recargado o la TUI se haya reiniciado después de mostrar la notificación.
 
 ### Toque en la notificación
 
@@ -99,6 +105,7 @@ Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los p
 | `tui.ts` | Plugin TUI de OpenCode. Se instala en `~/.config/opencode/plugins/termux-notifications/tui.ts` (o se carga desde el repo clonado). |
 | `opencode-notify-action.sh` | Acción al tocar la notificación. Debe estar en `~/.termux/opencode-notify-action.sh` con permisos de ejecución. |
 | `~/.termux/opencode-notify-target` | Archivo temporal de comunicación entre la acción y el plugin (se borra al consumirse). |
+| `~/.termux/opencode-notify-active.json` | Registro de notificaciones activas por sesión; permite limpiarlas aunque la TUI se recargue o reinicie. |
 | `~/.termux/opencode-notify.log` | Registro de cada toque de notificación y salida de `am start`. |
 
 ## Prueba manual

@@ -1,18 +1,18 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { spawn } from "child_process"
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "fs"
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs"
 
 const BIN = "/data/data/com.termux/files/usr/bin/termux-notification"
 const REMOVE_BIN = "/data/data/com.termux/files/usr/bin/termux-notification-remove"
 const ACTION_SCRIPT = "/data/data/com.termux/files/home/.termux/opencode-notify-action.sh"
 const REQUEST_DIR = "/data/data/com.termux/files/home/.termux"
 const REQUEST_FILE = `${REQUEST_DIR}/opencode-notify-target`
+const STATE_FILE = `${REQUEST_DIR}/opencode-notify-active.json`
 const REQUEST_MAX_AGE_MS = 30_000
 const REQUEST_POLL_MS = 250
 
 const MAX_TITLE = 64
 const MAX_CONTENT = 200
-const VIEW_CLEAR_DELAY_MS = 5000
 
 const INTERRUPT_REASON: Record<string, string> = {
   user: "por el usuario",
@@ -74,7 +74,37 @@ export default Plugin.define({
   id: "termux-notifications",
   setup(context) {
     // Notificación visible -> sesión raíz a la que pertenece.
+    // Se persiste para que un reinicio/reload de la TUI no pierda el seguimiento.
     const visible = new Map<string, string>()
+
+    try {
+      mkdirSync(REQUEST_DIR, { recursive: true })
+    } catch {
+      // La carpeta debería existir en Termux; si falla, se sigue sin persistencia.
+    }
+
+    try {
+      if (existsSync(STATE_FILE)) {
+        const saved = JSON.parse(readFileSync(STATE_FILE, "utf8"))
+        if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+          for (const [id, owner] of Object.entries(saved)) {
+            if (typeof id === "string" && typeof owner === "string") visible.set(id, owner)
+          }
+        }
+      }
+    } catch {
+      // Estado corrupto o ilegible: se ignora.
+    }
+
+    const saveVisible = (): void => {
+      try {
+        const tmp = `${STATE_FILE}.${process.pid}.tmp`
+        writeFileSync(tmp, JSON.stringify(Object.fromEntries(visible)), { mode: 0o600 })
+        renameSync(tmp, STATE_FILE)
+      } catch {
+        // Persistir es best-effort; nunca debe interrumpir OpenCode.
+      }
+    }
 
     const rootOf = (sessionID: string): string => {
       try {
@@ -104,6 +134,7 @@ export default Plugin.define({
 
     const show = (rootID: string, id: string, title: string, content: string): void => {
       visible.set(id, rootID)
+      saveVisible()
       notify(rootID, id, title, content)
     }
 
@@ -133,7 +164,6 @@ export default Plugin.define({
 
     let poll: ReturnType<typeof setInterval> | undefined
     try {
-      mkdirSync(REQUEST_DIR, { recursive: true })
       poll = setInterval(consumeOpenRequest, REQUEST_POLL_MS)
       consumeOpenRequest()
     } catch {
@@ -141,24 +171,32 @@ export default Plugin.define({
     }
 
     const dismiss = (id: string): void => {
-      if (!visible.delete(id)) return
+      // Se elimina siempre: el ID es determinista y la notificación pudo
+      // haberse creado antes de un reload de la TUI.
+      if (visible.delete(id)) saveVisible()
       removeNotification(id)
     }
 
     const dismissSession = (rootID: string): void => {
+      const ids = new Set<string>([doneID(rootID)])
       for (const [id, owner] of visible) {
         if (owner !== rootID) continue
         visible.delete(id)
-        removeNotification(id)
+        ids.add(id)
       }
+      saveVisible()
+      for (const id of ids) removeNotification(id)
     }
 
     const dismissPending = (rootID: string): void => {
+      let changed = false
       for (const [id, owner] of visible) {
         if (owner !== rootID || id === doneID(rootID)) continue
         visible.delete(id)
+        changed = true
         removeNotification(id)
       }
+      if (changed) saveVisible()
     }
 
     const stops = [
@@ -245,10 +283,9 @@ export default Plugin.define({
       }),
 
       context.data.on("session.viewed", (event) => {
-        // Si la sesión ya llevaba un rato inactiva, el usuario acaba de abrirla.
-        if (event.created - event.data.idle < VIEW_CLEAR_DELAY_MS) return
-        const rootID = rootOf(event.data.sessionID)
-        dismiss(doneID(rootID))
+        // session.viewed solo se emite cuando el usuario está mirando la sesión:
+        // se limpia siempre, aunque haya terminado hace pocos segundos.
+        dismiss(doneID(rootOf(event.data.sessionID)))
       }),
 
       context.data.on("session.archived", (event) => {
