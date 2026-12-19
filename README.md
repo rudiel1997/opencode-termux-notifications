@@ -124,6 +124,12 @@ Al tocar la notificación debería abrirse Termux y navegar a la sesión indicad
 - Si OpenCode está conectado a un servidor remoto o la sesión pertenece a otro proyecto, la navegación depende de que la TUI pueda cargar esa sesión en su ubicación actual.
 - Si la TUI está cerrada, el archivo de solicitud permanece hasta 30 s; si OpenCode tarda más en arrancar, el toque podría caducar.
 
+## Créditos
+
+- [OpenCode](https://github.com/anomalyco/opencode) (MIT): proyecto para el que se escribió este plugin; se usan su API de plugins TUI y sus eventos, sin reutilizar código fuente de OpenCode.
+- [Termux](https://github.com/termux/termux-app) y [Termux:API](https://github.com/termux/termux-api): comandos `termux-notification`, `termux-notification-remove` y `am start` que invoca el plugin; no se reutiliza código de esos proyectos.
+- Este plugin es código original de `rudiel1997` y se distribuye bajo licencia MIT (ver [`LICENSE`](LICENSE)).
+
 ## Licencia
 
 MIT
