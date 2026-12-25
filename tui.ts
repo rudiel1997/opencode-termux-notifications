@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { spawn } from "child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs"
+import { execFileSync, spawn } from "child_process"
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "fs"
 
 const BIN = "/data/data/com.termux/files/usr/bin/termux-notification"
 const REMOVE_BIN = "/data/data/com.termux/files/usr/bin/termux-notification-remove"
@@ -16,12 +16,18 @@ const MAX_CONTENT = 200
 // Tiempo mínimo que la notificación permanece visible cuando el usuario ya está
 // en la sesión: deja que Android reproduzca el sonido antes de ocultarla.
 const ALERT_GRACE_MS = 5000
+const LOG_FILE = `${REQUEST_DIR}/opencode-notify.log`
 const TERMUX_PROCESS_NAME = "com.termux"
-// Android: app en primer plano/visible suele tener oom_score_adj < 200;
-// un servicio en primer plano en segundo plano queda en 200 o más.
-const FOREGROUND_ADJ_LIMIT = 200
+// Solo la app estrictamente en primer plano tiene oom_score_adj <= 0.
+// En segundo plano HyperOS puede dejar 50, 150 o 200 (servicio en primer plano);
+// por eso no basta con < 200.
+const FOREGROUND_ADJ_MAX = 0
+const SCREEN_STATE_PROP = "debug.tracing.screen_state"
+const SCREEN_STATE_ON = "2"
+const SCREEN_CACHE_MS = 500
 
 let termuxAppPID: number | undefined
+let screenStateCache: { at: number; raw: string } | undefined
 
 function procPPID(pid: number): number | undefined {
   try {
@@ -62,22 +68,53 @@ function findTermuxAppPID(): number | undefined {
   return undefined
 }
 
+function termuxAdj(): number | undefined {
+  try {
+    if (termuxAppPID === undefined || procName(termuxAppPID) !== TERMUX_PROCESS_NAME) {
+      termuxAppPID = findTermuxAppPID()
+    }
+    if (termuxAppPID === undefined) return undefined
+    const adj = Number(readFileSync(`/proc/${termuxAppPID}/oom_score_adj`, "utf8").trim())
+    return Number.isFinite(adj) ? adj : undefined
+  } catch {
+    termuxAppPID = undefined
+    return undefined
+  }
+}
+
+function screenState(): string {
+  const now = Date.now()
+  if (screenStateCache && now - screenStateCache.at < SCREEN_CACHE_MS) return screenStateCache.raw
+  let raw = ""
+  try {
+    raw = execFileSync("/system/bin/getprop", [SCREEN_STATE_PROP], {
+      encoding: "utf8",
+      timeout: 1000,
+    }).trim()
+  } catch {
+    // Sin getprop: se asume encendida y se decide solo por oom_score_adj.
+  }
+  screenStateCache = { at: now, raw }
+  return raw
+}
+
 function isTermuxForeground(): boolean {
   // Permite forzar el estado en pruebas o en ROMs con otra política de OOM.
   const override = process.env.OPENCODE_NOTIFY_FOREGROUND
   if (override === "1") return true
   if (override === "0") return false
+  const adj = termuxAdj()
+  if (adj === undefined || adj > FOREGROUND_ADJ_MAX) return false
+  const screen = screenState()
+  // 1 = apagada, 2 = encendida (3/4 = doze). Si la propiedad no existe, no bloquea.
+  return screen === "" || screen === SCREEN_STATE_ON
+}
+
+function logLine(line: string): void {
   try {
-    if (termuxAppPID === undefined || !existsSync(`/proc/${termuxAppPID}`)) {
-      termuxAppPID = findTermuxAppPID()
-    }
-    if (termuxAppPID === undefined) return false
-    const adj = Number(readFileSync(`/proc/${termuxAppPID}/oom_score_adj`, "utf8").trim())
-    if (!Number.isFinite(adj)) return false
-    return adj < FOREGROUND_ADJ_LIMIT
+    appendFileSync(LOG_FILE, `${line}\n`)
   } catch {
-    termuxAppPID = undefined
-    return false
+    // El log es best-effort.
   }
 }
 
@@ -237,7 +274,7 @@ export default Plugin.define({
       const timer = setTimeout(() => {
         hideTimers.delete(id)
         if (!visible.has(id)) return
-        // Revalidar: pudo irse a segundo plano o cambiar de pestaña.
+        // Revalidar: pudo irse a segundo plano, apagarse la pantalla o cambiar de pestaña.
         if (!isTermuxForeground() || !isCurrentSession(rootID)) return
         const current = shownAt.get(id)
         if (current === undefined) {
@@ -248,6 +285,15 @@ export default Plugin.define({
         if (remaining > 0) {
           scheduleHideIfVisible(rootID)
           return
+        }
+        try {
+          const route = context.ui.router.current()
+          const routeInfo = route?.type === "session" ? `session=${route.sessionID}` : `route=${route?.type ?? "?"}`
+          logLine(
+            `=== Auto-hide ${id} at ${new Date().toISOString()} pid=${termuxAppPID ?? "?"} adj=${termuxAdj() ?? "?"} screen=${screenState() || "?"} ${routeInfo} ===`,
+          )
+        } catch {
+          // Diagnóstico best-effort.
         }
         dismiss(id)
       }, wait)

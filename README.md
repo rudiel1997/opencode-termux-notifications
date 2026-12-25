@@ -87,13 +87,14 @@ Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los p
 
 - `session.viewed` puede emitirse aunque Termux esté en segundo plano (la TUI puede seguir creyéndose enfocada), así que no se usa como único criterio.
 - El plugin revisa cada 250 ms (y al mostrar la notificación o recibir `session.viewed`) dos condiciones:
-  1. **Termux en primer plano**: `isTermuxForeground()` lee `/proc/<pid de com.termux>/oom_score_adj` del proceso principal de Termux y considera primer plano un valor menor que `200` (en Android, un servicio en primer plano en segundo plano queda en `200` o más).
+  1. **Termux en primer plano**: `isTermuxForeground()` exige que `/proc/<pid de com.termux>/oom_score_adj` del proceso principal sea `<= 0` y que la pantalla esté encendida según `debug.tracing.screen_state` (`2` = encendida; `1` = apagada; `3/4` = doze). En HyperOS el proceso de Termux puede quedar en `50`, `150` o `200` en segundo plano, así que un umbral `< 200` daba falsos positivos; tampoco se considera primer plano con la pantalla apagada.
   2. **Pestaña actual**: `context.ui.router.current()` debe ser `{ type: "session" }` y corresponder a la sesión raíz que emitió la notificación (`isCurrentSession`).
 - Si ambas se cumplen:
   - La notificación permanece visible al menos `ALERT_GRACE_MS` (5 s por defecto) desde que se mostró para que Android reproduzca el sonido; luego se elimina.
   - Si ya pasó ese margen, se elimina de inmediato.
   - El temporizador revalida ambas condiciones al vencer: si pasaste a segundo plano o cambiaste de pestaña, la notificación no se oculta.
-- Si Termux está en segundo plano o la sesión no es la pestaña activa, la notificación se queda; al volver a primer plano y abrir esa pestaña, se oculta (inmediatamente si ya pasó la gracia).
+- Si Termux está en segundo plano, la pantalla está apagada o la sesión no es la pestaña activa, la notificación se queda; al volver a primer plano con la pantalla encendida y abrir esa pestaña, se oculta (inmediatamente si ya pasó la gracia).
+- Cada ocultado automático escribe una línea `=== Auto-hide … ===` en `~/.termux/opencode-notify.log` con `pid`, `adj`, `screen` y la ruta actual, para poder diagnosticar falsos positivos.
 - Para depuración o ROMs con otra política de OOM se puede forzar con `OPENCODE_NOTIFY_FOREGROUND=1` (siempre primer plano) o `OPENCODE_NOTIFY_FOREGROUND=0` (siempre segundo plano) al lanzar OpenCode.
 - Las notificaciones de permisos y formularios pendientes no se auto-ocultan al ver la sesión: se eliminan cuando se responden o cancelan; al terminar la ejecución también se limpian las pendientes de esa sesión.
 - Las eliminaciones usan IDs deterministas (`opencode-done-…`, `opencode-permission-…`, `opencode-form-…`) y el registro `opencode-notify-active.json`, así que siguen funcionando aunque el plugin se haya recargado o la TUI se haya reiniciado después de mostrar la notificación.
@@ -116,7 +117,7 @@ Los eventos de sesiones hijas se ignoran para resultados e interrupciones. Los p
 | `opencode-notify-action.sh` | Acción al tocar la notificación. Debe estar en `~/.termux/opencode-notify-action.sh` con permisos de ejecución. |
 | `~/.termux/opencode-notify-target` | Archivo temporal de comunicación entre la acción y el plugin (se borra al consumirse). |
 | `~/.termux/opencode-notify-active.json` | Registro de notificaciones activas por sesión; permite limpiarlas aunque la TUI se recargue o reinicie. |
-| `~/.termux/opencode-notify.log` | Registro de cada toque de notificación y salida de `am start`. |
+| `~/.termux/opencode-notify.log` | Registro de cada toque de notificación, salida de `am start` y líneas `Auto-hide` con el diagnóstico de primer plano. |
 
 ## Prueba manual
 
